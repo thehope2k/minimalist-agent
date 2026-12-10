@@ -1,7 +1,7 @@
 import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { app } from 'electron';
 import { extract as extractTar } from 'tar';
@@ -129,7 +129,18 @@ async function downloadMoonshineModel(
 
     // The archive extracts into a top-level folder matching MOONSHINE_MODEL_NAME;
     // strip: 1 flattens that so files land directly in dir.
-    await pipeline(stream, bunzip2(), extractTar({ cwd: dir, strip: 1 }));
+    // tar 8 reads an async iterable instead of being a stream. It stops at the
+    // end-of-archive marker and would call return() on the iterator, which
+    // destroys the PassThrough mid-pipeline; expose only next() and drain the
+    // tail so pipeline() sees a clean finish. (unbzip2-stream can't be iterated
+    // directly: it reports a premature close, so it feeds a PassThrough.)
+    const tarball = new PassThrough();
+    const it = tarball[Symbol.asyncIterator]();
+    const input = { [Symbol.asyncIterator]: () => ({ next: () => it.next() }) };
+    await Promise.all([
+      pipeline(stream, bunzip2(), tarball),
+      extractTar({ input, cwd: dir, strip: 1 }).finally(() => tarball.resume()),
+    ]);
 
     if (digest() !== MOONSHINE_SHA256) {
       throw new Error(
