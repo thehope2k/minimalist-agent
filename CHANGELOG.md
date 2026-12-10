@@ -3,6 +3,18 @@
 All notable changes are documented here.  
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.14.1] — 2026-12-10
+
+Dependency and security updates, plus better diagnostics for provider errors.
+
+### Changed
+
+- Updated the agent runtime to pi 1.8.0, which retries more temporary provider failures automatically and keeps the prompt cache on GitHub Copilot when changing thinking level.
+- Updated the archive extraction library used for the voice model download, and refreshed other dependencies, including Electron 44.12.1 and security fixes.
+- Provider errors and rate limits (with the retry delay) are now recorded in the log to help diagnose failures.
+
+---
+
 ## [2.14.0] — 2026-11-18
 
 Native PDF reading for the agent, plus larger attachments and clearer oversize errors.
