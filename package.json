@@ -37,12 +37,12 @@
     "release:major": "bash scripts/release.sh major"
   },
   "overrides": {
-    "undici": "8.12.3",
+    "undici": "8.12.4",
     "dompurify": "^3.4.13"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^1.5.2",
-    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^1.1.1",
     "@opentelemetry/api": "^1.10.0",
@@ -63,7 +63,7 @@
     "sherpa-onnx-node": "^2.0.1",
     "tar": "^8.1.7",
     "unbzip2-stream": "^1.4.3",
-    "undici": "8.12.3",
+    "undici": "8.12.4",
     "unpdf": "^2.2.1",
     "zod": "^4.6.7"
   },
