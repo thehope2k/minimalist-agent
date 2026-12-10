@@ -292,6 +292,27 @@ function compactionObservabilityExtension(): InlineExtension {
   };
 }
 
+// Fires for error responses and each retried attempt, so a rate-limited or
+// failing provider leaves a trail even when pi's auto-retry later succeeds.
+function providerResponseLogExtension(): InlineExtension {
+  return {
+    name: 'minimalist-agent-provider-response-log',
+    hidden: true,
+    factory: (pi) => {
+      pi.on('after_provider_response', (event) => {
+        if (event.status < 400) return;
+        // Only retry-after is read from headers; never log the rest (may carry auth/request ids).
+        const retryAfter = event.headers['retry-after'];
+        log.warn(
+          `provider responded ${event.status}` +
+            (retryAfter ? ` (retry-after ${retryAfter})` : '') +
+            ` [model ${state.model?.id ?? state.init?.model ?? 'unknown'}]`,
+        );
+      });
+    },
+  };
+}
+
 async function handleInit(msg: MsgInit): Promise<void> {
   // Bring up tracing (no-op unless MA_OTEL_ENABLED) before any turn runs.
   await initOtel();
@@ -464,6 +485,7 @@ async function handleInit(msg: MsgInit): Promise<void> {
     appendSystemPrompt: state.appendArr,
     extensionFactories: [
       compactionObservabilityExtension(),
+      providerResponseLogExtension(),
       createToolSearchExtension(),
       createMcpExtension({
         loadConfig: () => buildLoadedMcpConfig(mcpServersWithExposure),
