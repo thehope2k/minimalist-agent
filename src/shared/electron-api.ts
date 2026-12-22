@@ -307,18 +307,43 @@ export interface ContextBreakdown {
 /* ---------- Sync to Claude ---------- */
 
 export type ClaudeSyncKind = 'skill' | 'agent' | 'mcp' | 'env';
-export type ClaudeSyncAction = 'add' | 'update' | 'unchanged' | 'remove' | 'skip' | 'excluded';
+/**
+ * Where an item stands, from a three-way comparison of MA now, Claude now, and
+ * what the last sync left on both sides (the manifest).
+ */
+export type ClaudeSyncState =
+  | 'new' // only in MA
+  | 'ma-ahead' // changed in MA since the last sync
+  | 'claude-ahead' // changed in Claude since the last sync
+  | 'conflict' // changed on both sides
+  | 'in-sync'
+  | 'deleted-in-claude'
+  | 'deleted-in-ma'
+  | 'name-taken' // Claude has an item with this name that MA didn't create
+  | 'claude-only' // made in Claude; MA can import it
+  | 'excluded' // the user chose not to sync it
+  | 'blocked'; // nothing can happen this run (see reason)
+
+/**
+ * What to do with an item this run. `skip` changes nothing and isn't
+ * remembered; `exclude` stops syncing (Claude's copy stays) and is remembered.
+ */
+export type ClaudeSyncChoice = 'push' | 'pull' | 'import' | 'remove' | 'exclude' | 'skip';
 
 export interface ClaudeSyncItem {
   key: string;
   kind: ClaudeSyncKind;
   name: string;
   source: string;
-  action: ClaudeSyncAction;
+  state: ClaudeSyncState;
   reason?: string;
   warnings: string[];
-  selectable: boolean;
-  excluded: boolean;
+  /** Choices valid for this item; empty when nothing can be done. */
+  options: ClaudeSyncChoice[];
+  choice: ClaudeSyncChoice;
+  defaultChoice: ClaudeSyncChoice;
+  /** Both sides can be shown side by side (`claudeSync.diff`). */
+  diffable: boolean;
 }
 
 export interface ClaudeSyncGroup {
@@ -327,8 +352,20 @@ export interface ClaudeSyncGroup {
   kind: 'user' | 'project';
   label: string;
   claudeDir: string;
-  excluded: string[];
   items: ClaudeSyncItem[];
+}
+
+/** Per group id, per item key: overrides of the default choice for one run. */
+export type ClaudeSyncChoices = Record<string, Record<string, ClaudeSyncChoice>>;
+
+export interface ClaudeSyncUndoInfo {
+  at: number;
+  operations: number;
+  /**
+   * Values that may hold secrets (MA secrets, Claude env, MCP env/headers) that weren't
+   * recorded because OS encryption was unavailable; undo leaves those as they are.
+   */
+  secretsNotRestorable: number;
 }
 
 export interface ClaudeSyncPlan {
@@ -336,11 +373,26 @@ export interface ClaudeSyncPlan {
   includeSecrets: boolean;
   secretGated: number;
   groups: ClaudeSyncGroup[];
+  undo: ClaudeSyncUndoInfo | null;
 }
 
 export interface ClaudeSyncResult {
   plan: ClaudeSyncPlan;
-  failed: Array<{ group: string; kind: ClaudeSyncKind; name: string; error: string }>;
+  applied: number;
+  /** `kind` is absent for undo steps; `name` then says what was being restored. */
+  failed: Array<{ group: string; kind?: ClaudeSyncKind; name: string; error: string }>;
+}
+
+export interface ClaudeSyncDiffLine {
+  op: ' ' | '-' | '+';
+  text: string;
+}
+
+export interface ClaudeSyncDiff {
+  /** `-` lines are MA's version, `+` lines Claude's. */
+  lines: ClaudeSyncDiffLine[];
+  /** Secret values were replaced with a placeholder. */
+  masked: boolean;
 }
 
 export interface CopilotQuota {
@@ -1531,12 +1583,15 @@ export interface AppApi {
     onTitleChange: (cb: (tabId: string, title: string) => void) => () => void;
   };
   claudeSync: {
-    /** Changes nothing; `excluded` (per group id) overrides the remembered exclusions for this preview only. */
-    preview: (
-      includeSecrets: boolean,
-      excluded?: Record<string, string[]>,
-    ) => Promise<ClaudeSyncPlan>;
-    run: (includeSecrets: boolean, excluded: Record<string, string[]>) => Promise<ClaudeSyncResult>;
+    /** Changes nothing; `choices` override each item's default for this preview. */
+    preview: (includeSecrets: boolean, choices?: ClaudeSyncChoices) => Promise<ClaudeSyncPlan>;
+    run: (includeSecrets: boolean, choices: ClaudeSyncChoices) => Promise<ClaudeSyncResult>;
+    diff: (groupId: string, key: string) => Promise<ClaudeSyncDiff | null>;
+    /** Reverts the last sync on both sides, as far as it can. */
+    undo: () => Promise<ClaudeSyncResult>;
+    /** Items changed in Claude since the last sync that need a decision. */
+    pending: () => Promise<number>;
+    onPendingChanged: (cb: (pending: number) => void) => () => void;
     /** Pick a folder and scan three levels down for MA project assets; found folders are remembered. */
     addFolder: () => Promise<{ added: string[] } | null>;
   };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Select } from '@/components/ui';
+import { Badge, Button, Select } from '@/components/ui';
 import {
   getAppSettings,
   setNotificationsEnabled,
@@ -76,6 +76,16 @@ export function AppPanel() {
   };
 
   const [syncOpen, setSyncOpen] = useState(false);
+  const [claudePending, setClaudePending] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void window.api.claudeSync.pending().then((n) => alive && setClaudePending(n));
+    const off = window.api.claudeSync.onPendingChanged(setClaudePending);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [syncOpen]);
   const [copied, setCopied] = useState(false);
   const handleRevealLogs = () => {
     void window.api.logs.reveal();
@@ -153,11 +163,18 @@ export function AppPanel() {
         <SettingsCard>
           <SettingsRow
             label="Claude Code"
-            description="Copy your skills, agents, and extensions into Claude Code, including the Claude Desktop Code tab. One way; shows what will change first."
+            description="Keep your skills, agents, and extensions in step with Claude Code, including the Claude Desktop Code tab. Changes go both ways; you see and choose each one first."
             control={
-              <Button variant="outline" onClick={() => setSyncOpen(true)}>
-                Sync…
-              </Button>
+              <span className="flex items-center gap-2">
+                {claudePending > 0 && (
+                  <Badge variant="accent" title="Edited in Claude since the last sync">
+                    {claudePending} in Claude
+                  </Badge>
+                )}
+                <Button variant="outline" onClick={() => setSyncOpen(true)}>
+                  Sync…
+                </Button>
+              </span>
             }
           />
         </SettingsCard>

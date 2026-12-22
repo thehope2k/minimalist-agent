@@ -1,56 +1,54 @@
 import { useEffect, useState } from 'react';
-import { FolderSearch, X } from 'lucide-react';
+import { FolderSearch, Undo2, X } from 'lucide-react';
 import { Button, IconButton, Toggle } from '@/components/ui';
-import type { ClaudeSyncPlan, ClaudeSyncResult } from '@/lib/electron';
+import type {
+  ClaudeSyncChoice,
+  ClaudeSyncChoices,
+  ClaudeSyncItem,
+  ClaudeSyncPlan,
+  ClaudeSyncResult,
+} from '@/lib/electron';
 import { SyncGroup } from './SyncGroup';
+import { SyncDiffView } from './SyncDiffView';
 
 type Props = { onClose: () => void };
+type DiffTarget = { groupId: string; item: ClaudeSyncItem };
 
-type Excluded = Record<string, string[]>;
-
-// Each checkbox change re-runs the preview in main, so the list always shows
-// exactly what Sync will do.
+// Each choice re-runs the preview in main, so the list always shows exactly
+// what Sync will do.
 export function SyncToClaudeDialog({ onClose }: Props) {
   const [includeSecrets, setIncludeSecrets] = useState(false);
-  // null until the first preview returns the remembered exclusions.
-  const [excluded, setExcluded] = useState<Excluded | null>(null);
+  const [choices, setChoices] = useState<ClaudeSyncChoices>({});
   const [plan, setPlan] = useState<ClaudeSyncPlan | null>(null);
-  const [result, setResult] = useState<ClaudeSyncResult | null>(null);
+  const [result, setResult] = useState<(ClaudeSyncResult & { undo?: boolean }) | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [diffFor, setDiffFor] = useState<DiffTarget | null>(null);
+  // Undo restores snapshots, so edits made since the sync are lost: confirm first.
+  const [confirmUndo, setConfirmUndo] = useState(false);
 
   useEffect(() => {
     let alive = true;
     window.api.claudeSync
-      .preview(includeSecrets, excluded ?? undefined)
-      .then((p) => {
-        if (!alive) return;
-        setPlan(p);
-        // Adopt remembered exclusions only for groups not seen yet; returning
-        // `prev` unchanged keeps this effect from re-running forever.
-        setExcluded((prev) => {
-          const unseen = p.groups.filter((g) => !prev || !(g.id in prev));
-          if (unseen.length === 0) return prev;
-          return { ...prev, ...Object.fromEntries(unseen.map((g) => [g.id, g.excluded])) };
-        });
-      })
+      .preview(includeSecrets, choices)
+      .then((p) => alive && setPlan(p))
       .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       alive = false;
     };
-  }, [includeSecrets, excluded, refreshKey]);
+  }, [includeSecrets, choices, refreshKey]);
 
-  const toggle = (groupId: string, keys: string[], include: boolean) => {
+  const choose = (groupId: string, picks: Record<string, ClaudeSyncChoice | null>) => {
     setResult(null);
-    setExcluded((prev) => {
-      const next = new Set(prev?.[groupId] ?? []);
-      for (const key of keys) {
-        if (include) next.delete(key);
-        else next.add(key);
+    setChoices((prev) => {
+      const group = { ...prev[groupId] };
+      for (const [key, choice] of Object.entries(picks)) {
+        if (choice === null) delete group[key];
+        else group[key] = choice;
       }
-      return { ...prev, [groupId]: [...next] };
+      return { ...prev, [groupId]: group };
     });
   };
 
@@ -65,24 +63,24 @@ export function SyncToClaudeDialog({ onClose }: Props) {
     setRefreshKey((k) => k + 1);
   };
 
-  const sync = async () => {
-    if (!excluded) return;
-    setSyncing(true);
+  const act = async (run: () => Promise<ClaudeSyncResult>, undo = false) => {
+    setBusy(true);
     setError(null);
     try {
-      const r = await window.api.claudeSync.run(includeSecrets, excluded);
-      setResult(r);
+      const r = await run();
+      setResult({ ...r, undo });
+      setChoices({});
       setPlan(r.plan);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSyncing(false);
+      setBusy(false);
     }
   };
 
-  const changes = (plan?.groups ?? []).flatMap((g) =>
-    g.items.filter((i) => i.action === 'add' || i.action === 'update' || i.action === 'remove'),
-  ).length;
+  const changes = (plan?.groups ?? []).flatMap((g) => g.items).filter((i) => i.choice !== 'skip');
+  const toClaude = changes.filter((i) => i.choice === 'push' || i.choice === 'remove').length;
+  const toMa = changes.filter((i) => i.choice === 'pull' || i.choice === 'import').length;
 
   return (
     <div
@@ -91,17 +89,19 @@ export function SyncToClaudeDialog({ onClose }: Props) {
     >
       <div
         role="dialog"
-        aria-label="Sync to Claude Code"
-        className="flex max-h-[85vh] w-180 flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
+        aria-label="Sync with Claude Code"
+        className="flex max-h-[85vh] w-200 max-w-[94vw] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-start gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-base font-semibold text-fg">Sync to Claude Code</h2>
+            <h2 className="text-base font-semibold text-fg">Sync with Claude Code</h2>
             <p className="mt-1 text-xs text-fg-subtle">
-              Your own skills, agents, and extensions go to your Claude setup; each project's go to
-              that project's <code className="font-mono">.claude/</code>, kept out of git. Untick
-              anything you don't want; MA remembers. One way: MA only changes what it created.
+              Compares MA, Claude, and the last sync. Changes made on one side are offered to the
+              other; changes on both sides wait for your pick. Your own assets go to your Claude
+              setup; each project's to its <code className="font-mono">.claude/</code>, kept out of
+              git. <span className="text-fg-muted">Skip this time</span> changes nothing;{' '}
+              <span className="text-fg-muted">Stop syncing</span> is remembered.
             </p>
           </div>
           <IconButton icon={X} label="Close" onClick={onClose} />
@@ -111,20 +111,15 @@ export function SyncToClaudeDialog({ onClose }: Props) {
           {error && <p className="px-5 py-2 text-xs text-red-300">{error}</p>}
           {notice && <p className="px-5 py-2 text-xs text-fg-muted">{notice}</p>}
           {!plan && !error && <p className="px-5 py-3 text-sm text-fg-subtle">Checking…</p>}
-          {result && (
-            <p className="px-5 py-2 text-xs text-fg-muted">
-              {result.failed.length === 0
-                ? 'Synced. Claude Code picks up skills and agents in new sessions.'
-                : `Synced with ${result.failed.length} failure(s):`}
-            </p>
-          )}
-          {result?.failed.map((f) => (
-            <p key={`${f.group}:${f.kind}:${f.name}`} className="px-5 text-xs text-red-300">
-              {f.kind} {f.name}: {f.error}
-            </p>
-          ))}
+          {result && <ResultNote result={result} />}
           {plan?.groups.map((group) => (
-            <SyncGroup key={group.id} group={group} onToggle={toggle} disabled={syncing} />
+            <SyncGroup
+              key={group.id}
+              group={group}
+              onChoose={choose}
+              onDiff={(groupId, item) => setDiffFor({ groupId, item })}
+              disabled={busy}
+            />
           ))}
         </div>
 
@@ -139,7 +134,7 @@ export function SyncToClaudeDialog({ onClose }: Props) {
                 ` (${plan.secretGated} item(s) need one)`}
               <br />
               Copies tokens and API keys from MA's keychain into Claude's config files, which store
-              them as plain text.
+              them as plain text. Tokens changed in Claude can always come back into MA.
             </span>
           </div>
           {plan && !plan.cliPath && (
@@ -152,25 +147,79 @@ export function SyncToClaudeDialog({ onClose }: Props) {
               variant="ghost"
               icon={FolderSearch}
               onClick={() => void addFolder()}
-              disabled={syncing}
+              disabled={busy}
             >
               Add folder…
             </Button>
+            {plan?.undo && (
+              <Button
+                variant="ghost"
+                icon={Undo2}
+                disabled={busy}
+                onClick={() => {
+                  if (!confirmUndo) {
+                    setConfirmUndo(true);
+                    return;
+                  }
+                  setConfirmUndo(false);
+                  void act(() => window.api.claudeSync.undo(), true);
+                }}
+                onBlur={() => setConfirmUndo(false)}
+                title={`Restores MA and Claude to before the sync of ${new Date(plan.undo.at).toLocaleString()}. Edits made to those items since then are lost.${
+                  plan.undo.secretsNotRestorable > 0
+                    ? ` ${plan.undo.secretsNotRestorable} value(s) that may hold secrets weren't recorded and stay as they are.`
+                    : ''
+                }`}
+              >
+                {confirmUndo ? 'Undo? Later edits are lost' : 'Undo last sync'}
+              </Button>
+            )}
             <div className="flex-1" />
+            {changes.length > 0 && (
+              <span className="text-[11px] text-fg-subtle">
+                {toClaude} → Claude · {toMa} → MA
+              </span>
+            )}
             <Button variant="ghost" onClick={onClose}>
               {result ? 'Done' : 'Cancel'}
             </Button>
             <Button
               variant="primary"
-              onClick={() => void sync()}
-              disabled={!plan || changes === 0 || syncing}
-              loading={syncing}
+              onClick={() => void act(() => window.api.claudeSync.run(includeSecrets, choices))}
+              disabled={!plan || changes.length === 0 || busy}
+              loading={busy}
             >
-              {changes > 0 ? `Sync ${changes} change(s)` : 'Up to date'}
+              {changes.length > 0 ? `Sync ${changes.length} change(s)` : 'Nothing to sync'}
             </Button>
           </div>
         </footer>
       </div>
+      {diffFor && (
+        <SyncDiffView
+          groupId={diffFor.groupId}
+          itemKey={diffFor.item.key}
+          name={diffFor.item.name}
+          onClose={() => setDiffFor(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function ResultNote({ result }: { result: ClaudeSyncResult & { undo?: boolean } }) {
+  const what = result.undo ? 'Undid the last sync' : 'Synced';
+  return (
+    <>
+      <p className="px-5 py-2 text-xs text-fg-muted">
+        {result.failed.length === 0
+          ? `${what}. Claude Code picks up skills, agents, and settings in new sessions.`
+          : `${what} with ${result.failed.length} failure(s):`}
+      </p>
+      {result.failed.map((f, i) => (
+        <p key={`${f.group}:${f.kind}:${f.name}:${i}`} className="px-5 text-xs text-red-300">
+          {f.kind ?? 'undo'} {f.name}: {f.error}
+        </p>
+      ))}
+    </>
   );
 }

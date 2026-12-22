@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import type { ClaudeSyncKind } from '../../shared/electron-api';
 import type { Manifest } from './plan';
+import { canonicalMcp } from './transform';
 
 const MANIFEST_FILE = '.minimalist-agent-sync.json';
 const CLI_TIMEOUT_MS = 20_000;
@@ -40,6 +41,25 @@ export function hashOf(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
+// Skill folders can hold binaries (images, PDFs). Those travel through the
+// text pipeline as base64 behind a NUL prefix no text file can start with.
+const BINARY_PREFIX = '\u0000base64:';
+
+export const isBinaryEntry = (content: string): boolean => content.startsWith(BINARY_PREFIX);
+
+export function readEntry(path: string): string {
+  const buf = readFileSync(path);
+  const text = buf.toString('utf8');
+  const isText = !buf.includes(0) && Buffer.from(text, 'utf8').equals(buf);
+  return isText ? text : BINARY_PREFIX + buf.toString('base64');
+}
+
+export function writeEntry(path: string, content: string): void {
+  if (isBinaryEntry(content)) {
+    writeFileSync(path, Buffer.from(content.slice(BINARY_PREFIX.length), 'base64'));
+  } else writeFileSync(path, content, 'utf8');
+}
+
 export function readTree(
   dir: string,
   skip: (rel: string) => boolean = () => false,
@@ -52,7 +72,7 @@ export function readTree(
       const rel = relative(dir, full);
       if (skip(rel)) continue;
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) files.set(rel, readFileSync(full, 'utf8'));
+      else if (entry.isFile()) files.set(rel, readEntry(full));
     }
   };
   walk(dir);
@@ -92,7 +112,8 @@ export function writeAtomic(path: string, text: string): void {
 }
 
 export interface ClaudeSnapshot {
-  mcpServers: Set<string>;
+  /** Server configs by name, as Claude stores them. */
+  mcpServers: Map<string, Record<string, unknown>>;
   env: Record<string, string>;
   /** False when settings.json isn't valid JSON; MA won't touch it then. */
   settingsReadable: boolean;
@@ -106,20 +127,26 @@ function mcpServersOf(target: Target): unknown {
   return projects?.[resolve(target.root)]?.mcpServers;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
 export function readSnapshot(target: Target): ClaudeSnapshot {
   const servers = mcpServersOf(target);
   const settings = readJson(settingsPath(target));
   const env = settings?.env;
   return {
-    mcpServers: new Set(servers && typeof servers === 'object' ? Object.keys(servers) : []),
-    env:
-      env && typeof env === 'object'
-        ? Object.fromEntries(
-            Object.entries(env as Record<string, unknown>).filter(
-              (e): e is [string, string] => typeof e[1] === 'string',
-            ),
+    mcpServers: new Map(
+      isRecord(servers)
+        ? Object.entries(servers).filter((e): e is [string, Record<string, unknown>] =>
+            isRecord(e[1]),
           )
-        : {},
+        : [],
+    ),
+    env: isRecord(env)
+      ? Object.fromEntries(
+          Object.entries(env).filter((e): e is [string, string] => typeof e[1] === 'string'),
+        )
+      : {},
     settingsReadable: settings !== null,
   };
 }
@@ -139,11 +166,70 @@ export function existingHash(
       const file = agentFile(target, name);
       return existsSync(file) ? hashOf(readFileSync(file, 'utf8')) : undefined;
     }
-    case 'mcp':
-      return snapshot.mcpServers.has(name) ? '' : undefined;
+    case 'mcp': {
+      const config = snapshot.mcpServers.get(name);
+      return config ? hashOf(canonicalMcp(config)) : undefined;
+    }
     case 'env':
       return name in snapshot.env ? hashOf(snapshot.env[name]) : undefined;
   }
+}
+
+/** Claude's current content for one item, for pulling, importing, and diffs. */
+export type ClaudeContent =
+  | { kind: 'skill'; files: Map<string, string> }
+  | { kind: 'agent'; text: string }
+  | { kind: 'mcp'; config: Record<string, unknown> }
+  | { kind: 'env'; value: string };
+
+export function readClaudeItem(
+  target: Target,
+  snapshot: ClaudeSnapshot,
+  kind: ClaudeSyncKind,
+  name: string,
+): ClaudeContent | null {
+  switch (kind) {
+    case 'skill': {
+      const dir = skillDir(target, name);
+      return existsSync(join(dir, 'SKILL.md')) ? { kind, files: readTree(dir) } : null;
+    }
+    case 'agent': {
+      const file = agentFile(target, name);
+      return existsSync(file) ? { kind, text: readFileSync(file, 'utf8') } : null;
+    }
+    case 'mcp': {
+      const config = snapshot.mcpServers.get(name);
+      return config ? { kind, config } : null;
+    }
+    case 'env':
+      return name in snapshot.env ? { kind, value: snapshot.env[name] } : null;
+  }
+}
+
+/** Skills, agents, and MCP servers in Claude, by name (env is too noisy to offer). */
+export function listClaudeItems(
+  target: Target,
+  snapshot: ClaudeSnapshot,
+): Array<{ kind: ClaudeSyncKind; name: string }> {
+  const out: Array<{ kind: ClaudeSyncKind; name: string }> = [];
+  const dirEntries = (dir: string) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  for (const e of dirEntries(join(claudeDirOf(target), 'skills'))) {
+    if (e.isDirectory() && existsSync(join(skillDir(target, e.name), 'SKILL.md'))) {
+      out.push({ kind: 'skill', name: e.name });
+    }
+  }
+  for (const e of dirEntries(join(claudeDirOf(target), 'agents'))) {
+    if (e.isFile() && e.name.endsWith('.md'))
+      out.push({ kind: 'agent', name: e.name.slice(0, -3) });
+  }
+  for (const name of snapshot.mcpServers.keys()) out.push({ kind: 'mcp', name });
+  return out;
 }
 
 export function setSettingsEnv(target: Target, changes: Record<string, string | null>): void {
@@ -180,7 +266,7 @@ export function readManifest(target: Target): { entries: Manifest; excluded: str
 export function writeManifest(target: Target, manifest: Manifest, excluded: string[]): void {
   mkdirSync(claudeDirOf(target), { recursive: true });
   const data = {
-    version: 1,
+    version: 2,
     note: 'Written by Minimalist Agent "Sync to Claude". Lists what it created here, so it only ever updates or removes its own items, and what the user chose not to sync.',
     entries: manifest,
     excluded: [...new Set(excluded)].sort(),

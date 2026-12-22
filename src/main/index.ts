@@ -307,6 +307,7 @@ app.whenReady().then(async () => {
   // Warm the cache off the critical path so sync extension reads rarely wait on
   // an entry point's load. Non-blocking: a Keychain prompt must not hold the window.
   void loadExtensionSecrets();
+  void import('./claude-sync/watcher').then((m) => m.startClaudeSyncWatcher());
   // Background stale-while-revalidate of model catalogs. Non-blocking so it
   // never delays window creation; updates broadcast to the renderer when done.
   void import('./storage/model-refresh').then((m) => m.revalidateStaleConnections());

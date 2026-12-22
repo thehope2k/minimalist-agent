@@ -4,6 +4,8 @@ import type {
   BrowserPaneState,
   BrowserForwardedKey,
   BrowserSurface,
+  ClaudeSyncChoices,
+  ClaudeSyncDiff,
   ClaudeSyncPlan,
   ClaudeSyncResult,
   GitCommitRequest,
@@ -123,16 +125,19 @@ export function createToolsApi(): Pick<
       },
     },
     claudeSync: {
-      preview: (
-        includeSecrets: boolean,
-        excluded?: Record<string, string[]>,
-      ): Promise<ClaudeSyncPlan> =>
-        ipcRenderer.invoke('claudeSync:preview', includeSecrets, excluded),
-      run: (
-        includeSecrets: boolean,
-        excluded: Record<string, string[]>,
-      ): Promise<ClaudeSyncResult> =>
-        ipcRenderer.invoke('claudeSync:run', includeSecrets, excluded),
+      preview: (includeSecrets: boolean, choices?: ClaudeSyncChoices): Promise<ClaudeSyncPlan> =>
+        ipcRenderer.invoke('claudeSync:preview', includeSecrets, choices),
+      run: (includeSecrets: boolean, choices: ClaudeSyncChoices): Promise<ClaudeSyncResult> =>
+        ipcRenderer.invoke('claudeSync:run', includeSecrets, choices),
+      diff: (groupId: string, key: string): Promise<ClaudeSyncDiff | null> =>
+        ipcRenderer.invoke('claudeSync:diff', groupId, key),
+      undo: (): Promise<ClaudeSyncResult> => ipcRenderer.invoke('claudeSync:undo'),
+      pending: (): Promise<number> => ipcRenderer.invoke('claudeSync:pending'),
+      onPendingChanged: (cb: (pending: number) => void): (() => void) => {
+        const h = (_e: unknown, pending: number) => cb(pending);
+        ipcRenderer.on('claudeSync:pendingChanged', h);
+        return () => ipcRenderer.removeListener('claudeSync:pendingChanged', h);
+      },
       addFolder: (): Promise<{ added: string[] } | null> =>
         ipcRenderer.invoke('claudeSync:addFolder'),
     },
