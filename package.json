@@ -42,8 +42,8 @@
     "semver@^7.0.0": "7.8.6"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.11.0",
+    "@earendil-works/pi-coding-agent": "^1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^1.1.1",
     "@opentelemetry/api": "^1.10.0",
