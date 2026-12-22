@@ -3,6 +3,27 @@
 All notable changes are documented here.  
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.15.0] — 2026-12-22
+
+Two-way sync with Claude Code, plus dependency and security updates.
+
+### Added
+
+**Two-way Claude Code sync**
+
+- Settings → App → **Sync to Other Apps** now compares MA, Claude and your last sync, so changes you make in Claude Code come back into MA instead of being overwritten.
+- Each item shows whether it is new, changed in MA, changed in Claude, changed in both, deleted on either side, or only in Claude, and you choose per item: push, pull, import, skip this time, stop syncing (keeps Claude's copy), or remove from Claude.
+- Import skills, agents and MCP servers that exist only in Claude. Pulling keeps MA-only fields, and secrets are pulled only when you allow it.
+- A diff view masks secrets, and the last sync can be undone. Failed steps can be retried.
+- A badge in Settings → App shows how many items are waiting in Claude.
+
+### Changed
+
+- Updated the agent runtime to pi 1.11, with more reliable retries of temporary provider failures, a fix for OAuth logins lost when exiting during a token refresh, and Claude Opus 5.6 / Sonnet 5.6 and GPT-6.3 Astra support.
+- Updated Electron, PDF reading, the archive library used for the voice model download, and other dependencies, including security fixes.
+
+---
+
 ## [2.14.1] — 2026-12-10
 
 Dependency and security updates, plus better diagnostics for provider errors.
